@@ -19,11 +19,15 @@ function showWaitDialog(): void {
 	}
 }
 
+export async function waitUntilOnline(): Promise<void> {
+	await pWaitFor(isOnline, {interval: 1000});
+}
+
 export default async (): Promise<void> => {
 	if (!(await isOnline())) {
 		const connectivityTimeout = setTimeout(showWaitDialog, 15_000);
 
-		await pWaitFor(isOnline, {interval: 1000});
+		await waitUntilOnline();
 		clearTimeout(connectivityTimeout);
 	}
 };
