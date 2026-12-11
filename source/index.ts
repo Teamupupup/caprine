@@ -12,6 +12,7 @@ import {
 	MenuItemConstructorOptions,
 	systemPreferences,
 	nativeTheme,
+	powerMonitor,
 } from 'electron';
 import {ipcMain as ipc} from 'electron-better-ipc';
 import {autoUpdater} from 'electron-updater';
@@ -32,7 +33,7 @@ import {
 	stripTrackingFromUrl,
 } from './util';
 import {process as processEmojiUrl} from './emoji';
-import ensureOnline from './ensure-online';
+import ensureOnline, {waitUntilOnline} from './ensure-online';
 import {setUpMenuBarMode} from './menu-bar-mode';
 import {caprineIconPath} from './constants';
 
@@ -365,10 +366,37 @@ function createMainWindow(): BrowserWindow {
 	return win;
 }
 
+let isResumeReloadPending = false;
+let keepWindowHiddenOnNextLoad = false;
+
+function setUpResumeReload(window: BrowserWindow): void {
+	powerMonitor.on('resume', async () => {
+		// Coalesce resume events while a reload is already pending (for example, still offline)
+		if (isResumeReloadPending) {
+			return;
+		}
+
+		isResumeReloadPending = true;
+
+		try {
+			await waitUntilOnline();
+
+			if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
+				// The dom-ready handler re-shows the window, so remember whether the user had hidden it
+				keepWindowHiddenOnNextLoad = !window.isVisible();
+				window.webContents.reloadIgnoringCache();
+			}
+		} finally {
+			isResumeReloadPending = false;
+		}
+	});
+}
+
 (async () => {
 	await Promise.all([ensureOnline(), app.whenReady()]);
 	await updateAppMenu();
 	mainWindow = createMainWindow();
+	setUpResumeReload(mainWindow);
 
 	// Workaround for https://github.com/electron/electron/issues/5256
 	electronLocalshortcut.register(mainWindow, 'CommandOrControl+=', () => {
@@ -434,6 +462,9 @@ function createMainWindow(): BrowserWindow {
 		// Set window title to Caprine
 		mainWindow.setTitle(app.name);
 
+		const keepWindowHidden = keepWindowHiddenOnNextLoad;
+		keepWindowHiddenOnNextLoad = false;
+
 		await updateAppMenu();
 
 		const files = ['browser.css', 'dark-mode.css', 'vibrancy.css', 'code-blocks.css', 'autoplay.css', 'scrollbar.css'];
@@ -459,7 +490,7 @@ function createMainWindow(): BrowserWindow {
 		if (config.get('launchMinimized') || app.getLoginItemSettings().wasOpenedAsHidden) {
 			mainWindow.hide();
 			tray.create(mainWindow);
-		} else {
+		} else if (!keepWindowHidden) {
 			if (config.get('lastWindowState').isMaximized) {
 				mainWindow.maximize();
 			}
